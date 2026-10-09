@@ -4,16 +4,53 @@
 
 **Serverless visitor counter API for the Cloud Resume Challenge - built with AWS Lambda, DynamoDB, API Gateway, AWS SAM, and OIDC-authenticated GitHub Actions CI/CD.**
 
-This is the backend half of the Cloud Resume Challenge. It implements Steps 12–14 of the challenge specification: Infrastructure as Code, a dedicated backend repository, and automated CI/CD for all Lambda and API deployments. No manual console clicks after initial setup.
+This is the backend half of the Cloud Resume Challenge. It started as the Infrastructure as Code, dedicated backend repository and CI/CD steps of the challenge, and it still owns the Lambda code and its deployment pipeline.
+
+> **Heads up on the current state:** this repo was the original implementation of the whole backend (SAM defined the table, API and function). The live infrastructure's configuration is now managed with Terraform in [terraform-cloud-resume](https://github.com/RonMercier/terraform-cloud-resume), and the live API has drifted from `template.yaml`. The sections below separate what the template says from what is live. See [Current infrastructure management](#current-infrastructure-management).
 
 > 🌐 **Live site:** [ron-mercier101.com](https://ron-mercier101.com)
 > 📦 **Frontend repo:** [AWS-S3-Static-Website](https://github.com/RonMercier/AWS-S3-Static-Website)
+> 🏗️ **Terraform repo:** [terraform-cloud-resume](https://github.com/RonMercier/terraform-cloud-resume)
 
 ---
 
-## Architecture
+## Original implementation
 
-![Architecture diagram](assets/architecture.png)
+The original design was SAM only: `template.yaml` defines the DynamoDB table, an HTTP API, and the Lambda function, and a GitHub Actions pipeline deploys it. That history is why a CloudFormation stack named `portfolio-app` exists. The template is kept here as it was written, and it is still what the pipeline deploys.
+
+## Current infrastructure management
+
+Infrastructure configuration for the live resources was imported into Terraform (no downtime, no rebuild). Who owns what today:
+
+| Concern | Owner |
+|---|---|
+| Lambda application code (`src/`) | This repo: SAM and GitHub Actions |
+| DynamoDB table, IAM role, Lambda settings, API Gateway API, route, stage, invoke permission | [terraform-cloud-resume](https://github.com/RonMercier/terraform-cloud-resume) |
+| The `portfolio-app` CloudFormation stack | Still exists and still tracks some of the same resources |
+
+How the two tools avoid fighting over the Lambda: Terraform uses a placeholder `filename` and `ignore_changes` on `filename` and `source_code_hash`, so it manages the function's configuration and never overwrites the code that this pipeline deploys.
+
+That `ignore_changes` only covers the Lambda code. For the other resources, the SAM template and Terraform can both describe the same property, and the two do not agree (see the table below). Reconciling that is a planned cleanup. Until then, treat the live resources and the Terraform config as the source of truth for their settings, and do not assume a template edit is safe to deploy.
+
+### Template versus live (as of this review)
+
+| Property | `template.yaml` | Live (per Terraform config) |
+|---|---|---|
+| API stage | `Prod` | `$default` (auto deploy) |
+| Endpoint path | `/Prod/count` | `/count` |
+| CORS origins | `https://ron-mercier101.com` | `https://ron-mercier101.com` and `https://securebydefault.io` |
+| CORS max age | 3600 | 86400 |
+| CORS allowed headers | Content-Type, Authorization, x-requested-with, x-api-key | content-type |
+| Throttling | not set | burst 20, rate 10 |
+| Lambda reserved concurrency | not set | 5 |
+| DynamoDB deletion protection | not set | enabled |
+| Lambda DynamoDB permissions | `DynamoDBCrudPolicy` | `GetItem` and `UpdateItem` only |
+
+## Architecture (live)
+
+![Backend as it runs today](assets/backend-current.png)
+
+Browser to API Gateway (`GET /count`) to Lambda to DynamoDB. The older `assets/architecture.png` in this repo predates the Terraform work and the API cleanup; it is kept for history and may not match the live setup.
 
 | Layer | Service | Purpose |
 |---|---|---|
@@ -27,7 +64,9 @@ This is the backend half of the Cloud Resume Challenge. It implements Steps 12�
 
 ## API
 
-**Endpoint:** `GET /count`
+**Live endpoint:** `GET https://<api-id>.execute-api.us-east-2.amazonaws.com/count` (stage `$default`, so there is no stage prefix in the path). The website calls this URL directly.
+
+**Not the same as the template output:** `template.yaml` outputs an `/Prod/count` URL. That path does not exist on the live API. Earlier versions of this README documented `/Prod/count`.
 
 Returns the current visitor count. Increments atomically on each call.
 
@@ -37,7 +76,7 @@ Returns the current visitor count. Increments atomically on each call.
 }
 ```
 
-**CORS:** Configured for `https://ron-mercier101.com` only. To use with a different domain, update `AllowOrigins` in `template.yaml`.
+**CORS:** The template allows `https://ron-mercier101.com` only. The live API allows `https://ron-mercier101.com` and `https://securebydefault.io` (configured in Terraform). To change live CORS, change it in Terraform, and update the template to match.
 
 ---
 
@@ -49,7 +88,7 @@ cloud-resume-backend/
 │   ├── app.py                # Lambda handler - visitor counter logic
 │   └── requirements.txt      # Lambda dependencies (boto3 pre-installed in runtime)
 ├── tests/
-│   └── test_handler.py       # pytest unit tests for the Lambda handler
+│   └── test_app.py           # pytest unit tests for the Lambda handler (moto)
 ├── assets/
 │   └── architecture.png      # Architecture diagram
 ├── template.yaml             # SAM template - all IaC defined here
@@ -65,7 +104,7 @@ cloud-resume-backend/
 
 ## SAM Template - What Gets Deployed
 
-The `template.yaml` defines the entire backend stack. Nothing is created manually in the AWS Console.
+The `template.yaml` defines the original backend stack. It is what the pipeline deploys, but it no longer matches the live API (see the comparison above).
 
 **DynamoDB table (`visitorCount`)**
 - Billing: `PAY_PER_REQUEST` - scales to zero when idle, no provisioned capacity waste
@@ -74,7 +113,7 @@ The `template.yaml` defines the entire backend stack. Nothing is created manuall
 
 **HTTP API (`HttpApi`)**
 - Type: `AWS::Serverless::HttpApi` (HTTP API, not REST API - lower latency, ~70% cheaper)
-- Stage: `Prod`
+- Stage: `Prod` (the live API uses `$default`)
 - CORS: `GET` and `OPTIONS` methods, `https://ron-mercier101.com` origin only
 - `MaxAge: 3600` - preflight responses cached for 1 hour
 
@@ -86,7 +125,7 @@ The `template.yaml` defines the entire backend stack. Nothing is created manuall
 
 **Stack outputs** (printed after every deploy):
 ```
-ApiEndpoint  → https://{id}.execute-api.{region}.amazonaws.com/Prod/count
+ApiEndpoint  → https://{id}.execute-api.{region}.amazonaws.com/Prod/count   (template output; live path is /count)
 TableName    → visitorCount
 FunctionName → visitor-counter-lambda
 ```
@@ -97,7 +136,7 @@ FunctionName → visitor-counter-lambda
 
 **OIDC instead of stored IAM credentials**
 
-GitHub Actions authenticates to AWS using OpenID Connect - no long-lived access keys stored as GitHub Secrets. The workflow assumes an IAM role scoped to this specific repo and branch. This follows AWS security best practices: credentials are ephemeral, automatically rotated, and can't leak because they were never stored.
+GitHub Actions authenticates to AWS using OpenID Connect - no long-lived access keys stored as GitHub Secrets. The workflow assumes an IAM role through OIDC. The example trust policy below shows how to scope a role to one repo and branch; check your own role's trust policy matches it. Credentials are short-lived and nothing long-lived is stored in GitHub.
 
 **HTTP API over REST API**
 
@@ -119,7 +158,7 @@ AWS SAM compresses serverless IaC significantly. A Lambda function + HTTP API ev
 
 ## CI/CD Pipeline
 
-Every push to `main` runs the full pipeline automatically. No manual deployments.
+Every push to `main` runs the full pipeline automatically.
 
 ```
 push to main
@@ -134,7 +173,7 @@ push to main
     ▼
 ┌─────────────────────────────────────────┐
 │  2. BUILD                               │
-│     sam build                           │
+│     sam build --use-container           │
 │     Compiles Lambda package + deps      │
 └─────────────────────────────────────────┘
     │
@@ -172,8 +211,7 @@ The GitHub Actions workflow uses OIDC to assume an IAM role. No AWS credentials 
 }
 ```
 
-3. Attach the role ARN as a GitHub Actions variable (not a secret - it's not sensitive)
-4. In the workflow, use `aws-actions/configure-aws-credentials` with `role-to-assume`
+3. In the workflow, use `aws-actions/configure-aws-credentials` with `role-to-assume` (the role ARN is not a secret; this repo's workflow references it directly)
 
 ---
 
@@ -242,7 +280,7 @@ sam deploy
 
 ```bash
 # Get endpoint from SAM output, then:
-curl https://YOUR_API_ENDPOINT/Prod/count
+curl https://YOUR_API_ENDPOINT/count
 # Expected: {"count": N}
 ```
 
@@ -256,17 +294,17 @@ curl https://YOUR_API_ENDPOINT/Prod/count
 pytest tests/ -v
 ```
 
-Tests mock the DynamoDB client using `moto` or `unittest.mock` so no real AWS resources are needed to run them.
+Tests mock DynamoDB with `moto` so no real AWS resources are needed to run them.
 
 **Smoke test (post-deploy)**
 
 After any deployment, call the real API endpoint to confirm the full stack is working:
 
 ```bash
-curl https://YOUR_API_ENDPOINT/Prod/count
+curl https://YOUR_API_ENDPOINT/count
 ```
 
-A valid JSON response with a `count` field confirms Lambda executed, DynamoDB updated, and API Gateway is routing correctly. This is the definitive test that IaC + CI/CD deployed successfully - no amount of unit tests can replicate it.
+A valid JSON response with a `count` field confirms Lambda executed, DynamoDB updated, and API Gateway is routing correctly. It is a useful end-to-end check that the deploy worked, and unit tests cannot replace it.
 
 ---
 
@@ -282,6 +320,7 @@ A valid JSON response with a `count` field confirms Lambda executed, DynamoDB up
 
 ## Related
 
+- [terraform-cloud-resume](https://github.com/RonMercier/terraform-cloud-resume) - Terraform for the infrastructure configuration
 - [AWS-S3-Static-Website](https://github.com/RonMercier/AWS-S3-Static-Website) - Frontend counterpart: portfolio site hosted on S3 + CloudFront
 - [securebydefault-server-hardening](https://github.com/RonMercier/securebydefault-server-hardening) - Production Linux server hardening configs
 - [cloud-security-checklist](https://github.com/RonMercier/cloud-security-checklist) - 28-point security baseline checklist
