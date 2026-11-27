@@ -20,7 +20,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: arn:aws:iam::637423424745:role/GitHubActionsDeployRole
-          aws-region: us-east-1
+          aws-region: us-east-2
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -39,11 +39,18 @@ jobs:
       - name: Run unit tests
         run: pytest -q
 
-      - name: Install SAM CLI
-        run: pip install aws-sam-cli
+      - name: Package Lambda code
+        run: |
+          cd src
+          zip -r ../function.zip . -x "requirements.txt" "__pycache__/*" "*.pyc"
 
-      - name: SAM Build
-        run: sam build --use-container
+      - name: Update Lambda function code
+        run: |
+          aws lambda update-function-code \
+            --function-name visitor-counter-lambda \
+            --zip-file fileb://function.zip > /dev/null
+          aws lambda wait function-updated --function-name visitor-counter-lambda
 
-      - name: SAM Deploy
-        run: sam deploy --no-confirm-changeset --no-fail-on-empty-changeset
+      - name: Smoke test
+        run: |
+          curl -sf https://1rqnx854aj.execute-api.us-east-2.amazonaws.com/count | grep -q '"count"'
