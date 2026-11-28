@@ -37,7 +37,7 @@ jobs:
           pip install pytest
 
       - name: Run unit tests
-        run: pytest -q
+        run: PYTHONPATH=src pytest -q
 
       - name: Package Lambda code
         run: |
