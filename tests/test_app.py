@@ -1,15 +1,17 @@
-
 import json
 import os
+
+# Region and dummy credentials must exist before `app` is imported, because app
+# builds its DynamoDB resource at import time (once per Lambda environment).
+os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-2")
+os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
+os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
+
 import boto3
 from moto import mock_aws
+
 from app import lambda_handler
 
-# Ensure a region is set for boto3 when running locally
-os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-2")
-
-# Import AFTER setting env vars to ensure boto3 picks them up
-from app import lambda_handler
 
 @mock_aws
 def test_lambda_handler_increments_count():
@@ -30,4 +32,3 @@ def test_lambda_handler_increments_count():
     # Assert
     assert resp["statusCode"] == 200
     assert body["count"] == 1
-
